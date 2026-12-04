@@ -5,8 +5,8 @@
 """Rewrite vLLM's attention HOP into ov_ext::paged_attention, which the translator lowers to PagedAttentionExtension.
 
 The op carries what the FX graph can't recover: `scale` (Gemma 4 uses 1.0, not 1/sqrt(head_dim); 0.0 means derive it)
-and `kv_sharing_target` (vLLM hands KV-sharing layers raw k/v and skips their cache write, but PA always writes, so the
-translator reuses the target's k/v instead; "" means not shared).
+and `kv_sharing_target` (vLLM hands KV-sharing layers raw k/v, or none at all from 0.30, and skips their cache write,
+but PA always writes, so the translator reuses the target's k/v instead; "" means not shared).
 """
 
 
@@ -116,13 +116,22 @@ def rewrite_unified_attention_to_paged_attention(gm: "torch.fx.GraphModule") -> 
         key = kw.get("key")
         value = kw.get("value")
         layer_name = kw.get("layer_name")
-        if query is None or key is None or value is None or layer_name is None:
+        if query is None or layer_name is None:
             logger.warning(
-                "Skipping unified_attention rewrite: missing q/k/v/layer_name in kwargs"
+                "Skipping unified_attention rewrite: missing q/layer_name in kwargs"
             )
             continue
 
         scale, kv_sharing_target = _attention_layer_meta(layer_name)
+        if key is None and value is None and kv_sharing_target:
+            # vLLM >= 0.30 (vllm#54917) gives a KV-sharing layer no k/v; the translator swaps in the target's,
+            # so `query` only fills the op's tensor slots.
+            key = value = query
+        if key is None or value is None:
+            logger.warning(
+                "Skipping unified_attention rewrite: missing k/v for %s, which shares no KV", layer_name
+            )
+            continue
         with gm.graph.inserting_after(node):
             new_node = gm.graph.call_function(
                 paged_attention_op,

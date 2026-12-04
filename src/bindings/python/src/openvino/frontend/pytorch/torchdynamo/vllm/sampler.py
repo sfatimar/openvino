@@ -163,7 +163,8 @@ def install() -> None:
     try:
         from vllm.v1.sample.sampler import Sampler
     except Exception as e:
-        logger.debug("[OV plugin] Sampler import failed: %s", e)
+        # Gone with V1's runner (0.34); Model Runner V2's Sampler takes an InputBatch, which this patch does not fit.
+        logger.info("[OV plugin] fused sampler not available (%s); using vLLM's sampler", e)
         return
     if getattr(Sampler, "_ov_fused_installed", False):
         return

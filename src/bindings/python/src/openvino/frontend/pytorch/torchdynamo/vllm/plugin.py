@@ -188,9 +188,18 @@ def _rebuild_ov_model(runner: Any, model: "torch.nn.Module") -> None:
         runner.warming_up_model()
 
 
-def _patch_cpu_model_runner() -> None:
+def _cpu_model_runner_cls() -> type[Any]:
+    """The CPUModelRunner the CPU worker builds: V1's while vLLM still ships it, else Model Runner V2's (0.34)."""
     try:
         from vllm.v1.worker.cpu_model_runner import CPUModelRunner
+    except ImportError:
+        from vllm.v1.worker.cpu.model_runner import CPUModelRunner
+    return CPUModelRunner
+
+
+def _patch_cpu_model_runner() -> None:
+    try:
+        CPUModelRunner = _cpu_model_runner_cls()
     except Exception:
         return
 
@@ -290,7 +299,7 @@ def _patch_cpu_model_runner() -> None:
 def _patch_reload_weights() -> None:
     """Rebuild the OV model and lm_head after CPUModelRunner.reload_weights."""
     try:
-        from vllm.v1.worker.cpu_model_runner import CPUModelRunner
+        CPUModelRunner = _cpu_model_runner_cls()
     except Exception:
         return
 
@@ -482,7 +491,10 @@ def _patch_lazy_kv_cache() -> None:
         return
     try:
         import torch
-        from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+        try:  # V1's while vLLM still ships it, else Model Runner V2's (0.34).
+            from vllm.v1.worker.gpu_model_runner import GPUModelRunner
+        except ImportError:
+            from vllm.v1.worker.gpu.model_runner import GPUModelRunner
     except Exception as _e:
         logger.debug("[OV plugin] lazy KV patch skipped: %s", _e)
         return
@@ -490,7 +502,8 @@ def _patch_lazy_kv_cache() -> None:
     if getattr(GPUModelRunner, "_ov_plugin_lazy_kv_patched", False):
         return
 
-    _orig_alloc = GPUModelRunner._allocate_kv_cache_tensors
+    # The KV pool is allocated inside initialize_kv_cache (via utils.allocate_kv_cache).
+    _orig_alloc = GPUModelRunner.initialize_kv_cache
 
     def _patched_alloc(self: Any, *args: Any, **kwargs: Any) -> Any:
         if not _ov_active(self):
@@ -511,7 +524,7 @@ def _patch_lazy_kv_cache() -> None:
         finally:
             torch.zeros = real_zeros
 
-    GPUModelRunner._allocate_kv_cache_tensors = _patched_alloc
+    GPUModelRunner.initialize_kv_cache = _patched_alloc
     GPUModelRunner._ov_plugin_lazy_kv_patched = True
     logger.info("[OV plugin] KV cache pool allocated lazily (OV_LAZY_KVCACHE=1)")
 
